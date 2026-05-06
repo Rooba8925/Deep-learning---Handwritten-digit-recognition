@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Digit Recognizer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #f5f5f5; display: flex; flex-direction: column; align-items: center; padding: 40px 20px; }
+    h1 { font-size: 28px; margin-bottom: 6px; color: #222; font-weight: bold; }
+    p.sub { color: #777; margin-bottom: 24px; font-size: 14px; }
+    .container { display: flex; gap: 30px; flex-wrap: wrap; justify-content: center; }
+    .left { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    canvas { border: 3px solid #333; border-radius: 8px; background: #000; cursor: crosshair; }
+    .hint { font-size: 12px; color: #999; text-align: center; }
+    .btn-row { display: flex; gap: 10px; }
+    button { padding: 10px 28px; font-size: 15px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; }
+    #predictBtn { background: #333; color: #fff; }
+    #clearBtn { background: #eee; color: #333; }
+    button:hover { opacity: 0.85; }
+    .right { background: #fff; border-radius: 12px; padding: 24px; min-width: 300px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
+    .result { text-align: center; margin-bottom: 20px; }
+    .digit-display { font-size: 80px; font-weight: bold; color: #222; line-height: 1; }
+    .confidence { font-size: 14px; color: #777; margin-top: 6px; }
+    .bar-label { display: flex; justify-content: space-between; font-size: 12px; color: #555; margin-bottom: 3px; margin-top: 8px; }
+    .bar-bg { background: #f0f0f0; border-radius: 4px; height: 10px; overflow: hidden; }
+    .bar-fill { height: 100%; background: #bbb; border-radius: 4px; transition: width 0.4s ease; }
+    .bar-fill.top { background: #4CAF50; }
+  </style>
+</head>
+<body>
+  <h1>Handwritten Digit Recognition</h1>
+  <p class="sub">Draw a digit (0–9) in the box and click Predict</p>
+
+  <div class="container">
+    <div class="left">
+      <canvas id="canvas" width="280" height="280"></canvas>
+      <p class="hint">Draw in the CENTER of the black box</p>
+      <div class="btn-row">
+        <button id="predictBtn" onclick="predict()">Predict</button>
+        <button id="clearBtn" onclick="clearCanvas()">Clear</button>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="result">
+        <div class="digit-display" id="digitDisplay">?</div>
+        <div class="confidence" id="confidenceDisplay">Draw a digit and click Predict</div>
+      </div>
+      <div id="bars"></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    let drawing = false;
+    let hasDrawing = false;
+
+    // Setup
+    ctx.lineWidth = 14;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#fff";
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, 280, 280);
+
+    // Draw crosshair guide in center
+    function drawGuide() {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,0.07)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(140, 0); ctx.lineTo(140, 280);
+      ctx.moveTo(0, 140); ctx.lineTo(280, 140);
+      ctx.stroke();
+      ctx.restore();
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = "#fff";
+    }
+
+    drawGuide();
+
+    // Mouse events
+    canvas.addEventListener("mousedown", e => {
+      drawing = true;
+      hasDrawing = true;
+      ctx.beginPath();
+      ctx.moveTo(e.offsetX, e.offsetY);
+    });
+    canvas.addEventListener("mousemove", e => {
+      if (!drawing) return;
+      ctx.lineTo(e.offsetX, e.offsetY);
+      ctx.stroke();
+    });
+    canvas.addEventListener("mouseup", () => drawing = false);
+    canvas.addEventListener("mouseleave", () => drawing = false);
+
+    // Touch events
+    canvas.addEventListener("touchstart", e => {
+      e.preventDefault();
+      const t = e.touches[0];
+      const r = canvas.getBoundingClientRect();
+      drawing = true; hasDrawing = true;
+      ctx.beginPath();
+      ctx.moveTo(t.clientX - r.left, t.clientY - r.top);
+    });
+    canvas.addEventListener("touchmove", e => {
+      e.preventDefault();
+      const t = e.touches[0];
+      const r = canvas.getBoundingClientRect();
+      if (!drawing) return;
+      ctx.lineTo(t.clientX - r.left, t.clientY - r.top);
+      ctx.stroke();
+    });
+    canvas.addEventListener("touchend", () => drawing = false);
+
+    function clearCanvas() {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, 280, 280);
+      drawGuide();
+      hasDrawing = false;
+      document.getElementById("digitDisplay").textContent = "?";
+      document.getElementById("confidenceDisplay").textContent = "Draw a digit and click Predict";
+      document.getElementById("bars").innerHTML = "";
+    }
+
+    // Auto-center and crop the drawing before sending
+    function getCenteredImage() {
+      const imageData = ctx.getImageData(0, 0, 280, 280);
+      const data = imageData.data;
+
+      // Find bounding box of drawn pixels
+      let minX = 280, minY = 280, maxX = 0, maxY = 0;
+      for (let y = 0; y < 280; y++) {
+        for (let x = 0; x < 280; x++) {
+          const idx = (y * 280 + x) * 4;
+          if (data[idx] > 30) { // white pixel
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      // No drawing detected
+      if (minX >= maxX || minY >= maxY) return canvas.toDataURL("image/png");
+
+      const w = maxX - minX;
+      const h = maxY - minY;
+      const size = Math.max(w, h);
+      const pad = Math.floor(size * 0.3); // 30% padding
+
+      // Create temp canvas: center the digit
+      const tmp = document.createElement("canvas");
+      tmp.width = 280; tmp.height = 280;
+      const tCtx = tmp.getContext("2d");
+
+      tCtx.fillStyle = "#000";
+      tCtx.fillRect(0, 0, 280, 280);
+
+      const destSize = 280 - pad * 2;
+      const offsetX = pad + (destSize - (w * destSize / size)) / 2;
+      const offsetY = pad + (destSize - (h * destSize / size)) / 2;
+      const drawW = w * destSize / size;
+      const drawH = h * destSize / size;
+
+      tCtx.drawImage(canvas, minX, minY, w, h, offsetX, offsetY, drawW, drawH);
+      return tmp.toDataURL("image/png");
+    }
+
+    function predict() {
+      if (!hasDrawing) {
+        alert("Please draw a digit first!");
+        return;
+      }
+
+      const imageData = getCenteredImage();
+
+      fetch("/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: imageData })
+      })
+      .then(r => r.json())
+      .then(data => {
+        document.getElementById("digitDisplay").textContent = data.digit;
+
+        const conf = data.confidence;
+        const color = conf >= 80 ? "#4CAF50" : conf >= 50 ? "#FF9800" : "#f44336";
+        document.getElementById("confidenceDisplay").innerHTML =
+          `Confidence: <span style="color:${color};font-weight:bold">${conf}%</span>`;
+
+        const barsDiv = document.getElementById("bars");
+        barsDiv.innerHTML = "";
+        data.probabilities.forEach((prob, i) => {
+          const isTop = i === data.digit;
+          barsDiv.innerHTML += `
+            <div class="bar-label">
+              <span>${isTop ? "✓ " : ""}Digit ${i}</span>
+              <span>${prob}%</span>
+            </div>
+            <div class="bar-bg">
+              <div class="bar-fill ${isTop ? "top" : ""}" style="width:${Math.min(prob,100)}%"></div>
+            </div>`;
+        });
+      })
+      .catch(() => alert("Error connecting to server. Is app.py running?"));
+    }
+  </script>
+</body>
+</html>
